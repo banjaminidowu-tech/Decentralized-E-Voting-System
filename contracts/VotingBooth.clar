@@ -1,223 +1,264 @@
 (define-constant ERR-NOT-AUTHORIZED u100)
-(define-constant ERR-INVALID-VOTER-ID u101)
-(define-constant ERR-INVALID-ELECTION-ID u102)
-(define-constant ERR-INVALID-VOTE u103)
-(define-constant ERR-INVALID-PROOF u104)
+(define-constant ERR-INVALID-ELECTION-ID u101)
+(define-constant ERR-INVALID-VOTER-ID u102)
+(define-constant ERR-INVALID-PROOF u103)
+(define-constant ERR-VOTE-ALREADY-CAST u104)
 (define-constant ERR-ELECTION-NOT-ACTIVE u105)
-(define-constant ERR-ALREADY-VOTED u106)
-(define-constant ERR-VOTER-NOT-REGISTERED u107)
+(define-constant ERR-INVALID-BALLOT u106)
+(define-constant ERR-INVALID-TOKEN u107)
 (define-constant ERR-PROOF-VERIFICATION-FAILED u108)
-(define-constant ERR-INVALID-BALLOT-TEMPLATE u109)
-(define-constant ERR-INVALID-ENCRYPTED-VOTE u110)
-(define-constant ERR-INVALID-TOKEN-ID u111)
-(define-constant ERR-ELECTION-ENDED u112)
-(define-constant ERR-INVALID-STATUS u113)
-(define-constant ERR-MAX-VOTES-EXCEEDED u114)
-(define-constant ERR-INVALID-THRESHOLD u115)
-(define-constant ERR-INVALID-PARAM u116)
-(define-constant ERR-AUDIT-NOT-ALLOWED u117)
-(define-constant ERR-LOG-FAILED u118)
-(define-constant ERR-AGGREGATION-FAILED u119)
-(define-constant ERR-INVALID-CALLER u120)
+(define-constant ERR-INVALID-ENCRYPTED-VOTE u109)
+(define-constant ERR-ELECTION-NOT-FOUND u110)
+(define-constant ERR-VOTER-NOT-REGISTERED u111)
+(define-constant ERR-INVALID-TIMESTAMP u112)
+(define-constant ERR-INVALID-VOTING-THRESHOLD u113)
+(define-constant ERR-INVALID-GRACE-PERIOD u114)
+(define-constant ERR-MAX-VOTES-EXCEEDED u115)
+(define-constant ERR-INVALID-OPTION u116)
+(define-constant ERR-INVALID-STATUS u117)
+(define-constant ERR-INVALID-CURRENCY u118)
+(define-constant ERR-INVALID-LOCATION u119)
+(define-constant ERR-INVALID-UPDATE-PARAM u120)
 
-(define-trait voter-registry-trait
-  (
-    (get-voter-status (principal uint) (response bool uint))
-    (mark-as-voted (principal uint) (response bool uint))
-    (get-voter-token (principal) (response uint uint))
-  )
+(define-data-var next-vote-id uint u0)
+(define-data-var max-votes-per-election uint u1000000)
+(define-data-var voting-fee uint u100)
+(define-data-var zk-verifier-contract (optional principal) none)
+
+(define-map elections
+  uint
+  {
+    start-time: uint,
+    end-time: uint,
+    status: bool,
+    threshold: uint,
+    grace-period: uint,
+    location: (string-utf8 100),
+    currency: (string-utf8 20),
+    total-votes: uint,
+    creator: principal
+  }
 )
 
-(define-trait election-factory-trait
-  (
-    (get-election-status (uint) (response bool uint))
-    (get-election-details (uint) (response {start: uint, end: uint, active: bool} uint))
-  )
+(define-map votes
+  { election-id: uint, voter-id: uint }
+  {
+    encrypted-vote: (buff 256),
+    proof: (buff 512),
+    timestamp: uint,
+    token-id: uint
+  }
 )
 
-(define-trait zk-proof-verifier-trait
-  (
-    (verify-proof (buff 256 buff 32) (response bool uint))
-  )
+(define-map voter-status
+  { election-id: uint, voter-id: uint }
+  bool
 )
 
-(define-trait ballot-template-trait
-  (
-    (validate-vote (uint buff 128) (response bool uint))
-  )
+(define-map ballot-options
+  uint
+  (list 10 (string-utf8 50))
 )
 
-(define-trait tally-aggregator-trait
-  (
-    (add-vote (uint buff 128) (response bool uint))
-  )
+(define-read-only (get-election (id uint))
+  (map-get? elections id)
 )
 
-(define-trait audit-trail-trait
-  (
-    (log-action (uint principal buff 64 uint) (response bool uint))
-  )
+(define-read-only (get-vote (election-id uint) (voter-id uint))
+  (map-get? votes { election-id: election-id, voter-id: voter-id })
 )
 
-(define-data-var voter-registry-contract principal 'SP000000000000000000002Q6VF78)
-(define-data-var election-factory-contract principal 'SP000000000000000000002Q6VF78)
-(define-data-var zk-proof-verifier-contract principal 'SP000000000000000000002Q6VF78)
-(define-data-var ballot-template-contract principal 'SP000000000000000000002Q6VF78)
-(define-data-var tally-aggregator-contract principal 'SP000000000000000000002Q6VF78)
-(define-data-var audit-trail-contract principal 'SP000000000000000000002Q6VF78)
-(define-data-var max-votes-per-election uint u10000)
-(define-data-var vote-threshold uint u1)
-(define-data-var contract-owner principal tx-sender)
-
-(define-map voted-voters {election-id: uint, voter: principal} bool)
-(define-map vote-counts uint uint)
-(define-map encrypted-votes {election-id: uint, index: uint} buff 128)
-(define-map proof-logs {election-id: uint, voter: principal} buff 256)
-
-(define-read-only (get-vote-count (election-id uint))
-  (map-get? vote-counts election-id)
+(define-read-only (has-voted (election-id uint) (voter-id uint))
+  (default-to false (map-get? voter-status { election-id: election-id, voter-id: voter-id }))
 )
 
-(define-read-only (has-voted (election-id uint) (voter principal))
-  (default-to false (map-get? voted-voters {election-id: election-id, voter: voter}))
+(define-private (validate-election-id (id uint))
+  (if (> id u0)
+      (ok true)
+      (err ERR-INVALID-ELECTION-ID))
 )
 
-(define-read-only (get-encrypted-vote (election-id uint) (index uint))
-  (map-get? encrypted-votes {election-id: election-id, index: index})
+(define-private (validate-voter-id (id uint))
+  (if (> id u0)
+      (ok true)
+      (err ERR-INVALID-VOTER-ID))
 )
 
-(define-private (validate-voter (voter principal) (election-id uint))
-  (let ((registry (as-contract (contract-call? .voter-registry-trait get-voter-status voter election-id))))
-    (unwrap! registry (err ERR-VOTER-NOT-REGISTERED))
-  )
+(define-private (validate-proof (proof (buff 512)))
+  (if (> (len proof) u0)
+      (ok true)
+      (err ERR-INVALID-PROOF))
 )
 
-(define-private (validate-election-active (election-id uint))
-  (let ((factory (as-contract (contract-call? .election-factory-trait get-election-status election-id))))
-    (asserts! (unwrap! factory false) (err ERR-ELECTION-NOT-ACTIVE))
-    (ok true)
-  )
+(define-private (validate-encrypted-vote (vote (buff 256)))
+  (if (> (len vote) u0)
+      (ok true)
+      (err ERR-INVALID-ENCRYPTED-VOTE))
 )
 
-(define-private (validate-proof (proof buff 256) (public-input buff 32))
-  (let ((verifier (as-contract (contract-call? .zk-proof-verifier-trait verify-proof proof public-input))))
-    (asserts! (unwrap! verifier false) (err ERR-PROOF-VERIFICATION-FAILED))
-    (ok true)
-  )
+(define-private (validate-timestamp (ts uint))
+  (if (>= ts block-height)
+      (ok true)
+      (err ERR-INVALID-TIMESTAMP))
 )
 
-(define-private (validate-ballot (election-id uint) (encrypted-vote buff 128))
-  (let ((template (as-contract (contract-call? .ballot-template-trait validate-vote election-id encrypted-vote))))
-    (asserts! (unwrap! template false) (err ERR-INVALID-BALLOT-TEMPLATE))
-    (ok true)
-  )
+(define-private (validate-voting-threshold (threshold uint))
+  (if (and (> threshold u0) (<= threshold u100))
+      (ok true)
+      (err ERR-INVALID-VOTING-THRESHOLD))
 )
 
-(define-private (log-vote-action (election-id uint) (voter principal) (action buff 64))
-  (let ((audit (as-contract (contract-call? .audit-trail-trait log-action election-id voter action block-height))))
-    (asserts! (unwrap! audit false) (err ERR-LOG-FAILED))
-    (ok true)
-  )
+(define-private (validate-grace-period (period uint))
+  (if (<= period u30)
+      (ok true)
+      (err ERR-INVALID-GRACE-PERIOD))
 )
 
-(define-private (aggregate-vote (election-id uint) (encrypted-vote buff 128))
-  (let ((aggregator (as-contract (contract-call? .tally-aggregator-trait add-vote election-id encrypted-vote))))
-    (asserts! (unwrap! aggregator false) (err ERR-AGGREGATION-FAILED))
-    (ok true)
-  )
+(define-private (validate-location (loc (string-utf8 100)))
+  (if (and (> (len loc) u0) (<= (len loc) u100))
+      (ok true)
+      (err ERR-INVALID-LOCATION))
 )
 
-(define-private (mark-voted (voter principal) (election-id uint))
-  (let ((registry (as-contract (contract-call? .voter-registry-trait mark-as-voted voter election-id))))
-    (asserts! (unwrap! registry false) (err ERR-NOT-AUTHORIZED))
-    (ok true)
-  )
+(define-private (validate-currency (cur (string-utf8 20)))
+  (if (or (is-eq cur "STX") (is-eq cur "USD") (is-eq cur "BTC"))
+      (ok true)
+      (err ERR-INVALID-CURRENCY))
 )
 
-(define-public (cast-vote (election-id uint) (encrypted-vote buff 128) (proof buff 256) (public-input buff 32) (token-id uint))
-  (let ((voter tx-sender)
-        (current-count (default-to u0 (map-get? vote-counts election-id))))
-    (asserts! (is-eq tx-sender voter) (err ERR-INVALID-CALLER))
-    (try! (validate-election-active election-id))
-    (asserts! (not (has-voted election-id voter)) (err ERR-ALREADY-VOTED))
-    (try! (validate-voter voter election-id))
-    (try! (validate-proof proof public-input))
-    (try! (validate-ballot election-id encrypted-vote))
-    (asserts! (< current-count (var-get max-votes-per-election)) (err ERR-MAX-VOTES-EXCEEDED))
-    (map-set voted-voters {election-id: election-id, voter: voter} true)
-    (map-set encrypted-votes {election-id: election-id, index: current-count} encrypted-vote)
-    (map-set proof-logs {election-id: election-id, voter: voter} proof)
-    (map-set vote-counts election-id (+ current-count u1))
-    (try! (aggregate-vote election-id encrypted-vote))
-    (try! (log-vote-action election-id voter "vote-cast"))
-    (try! (mark-voted voter election-id))
-    (print { event: "vote-cast", election-id: election-id, voter: voter })
-    (ok true)
-  )
+(define-private (validate-option (option (string-utf8 50)) (election-id uint))
+  (let ((options (default-to (list) (map-get? ballot-options election-id))))
+    (if (is-some (index-of options option))
+        (ok true)
+        (err ERR-INVALID-OPTION)))
 )
 
-(define-public (set-voter-registry (new-registry principal))
+(define-private (validate-status (status bool))
+  (ok true)
+)
+
+(define-private (validate-principal (p principal))
+  (if (not (is-eq p 'SP000000000000000000002Q6VF78))
+      (ok true)
+      (err ERR-NOT-AUTHORIZED))
+)
+
+(define-public (set-zk-verifier-contract (contract-principal principal))
   (begin
-    (asserts! (is-eq tx-sender (var-get contract-owner)) (err ERR-NOT-AUTHORIZED))
-    (var-set voter-registry-contract new-registry)
+    (try! (validate-principal contract-principal))
+    (asserts! (is-none (var-get zk-verifier-contract)) (err ERR-NOT-AUTHORIZED))
+    (var-set zk-verifier-contract (some contract-principal))
     (ok true)
   )
 )
 
-(define-public (set-election-factory (new-factory principal))
+(define-public (set-max-votes-per-election (new-max uint))
   (begin
-    (asserts! (is-eq tx-sender (var-get contract-owner)) (err ERR-NOT-AUTHORIZED))
-    (var-set election-factory-contract new-factory)
-    (ok true)
-  )
-)
-
-(define-public (set-zk-verifier (new-verifier principal))
-  (begin
-    (asserts! (is-eq tx-sender (var-get contract-owner)) (err ERR-NOT-AUTHORIZED))
-    (var-set zk-proof-verifier-contract new-verifier)
-    (ok true)
-  )
-)
-
-(define-public (set-ballot-template (new-template principal))
-  (begin
-    (asserts! (is-eq tx-sender (var-get contract-owner)) (err ERR-NOT-AUTHORIZED))
-    (var-set ballot-template-contract new-template)
-    (ok true)
-  )
-)
-
-(define-public (set-tally-aggregator (new-aggregator principal))
-  (begin
-    (asserts! (is-eq tx-sender (var-get contract-owner)) (err ERR-NOT-AUTHORIZED))
-    (var-set tally-aggregator-contract new-aggregator)
-    (ok true)
-  )
-)
-
-(define-public (set-audit-trail (new-audit principal))
-  (begin
-    (asserts! (is-eq tx-sender (var-get contract-owner)) (err ERR-NOT-AUTHORIZED))
-    (var-set audit-trail-contract new-audit)
-    (ok true)
-  )
-)
-
-(define-public (set-max-votes (new-max uint))
-  (begin
-    (asserts! (is-eq tx-sender (var-get contract-owner)) (err ERR-NOT-AUTHORIZED))
-    (asserts! (> new-max u0) (err ERR-INVALID-PARAM))
+    (asserts! (> new-max u0) (err ERR-INVALID-UPDATE-PARAM))
+    (asserts! (is-some (var-get zk-verifier-contract)) (err ERR-NOT-AUTHORIZED))
     (var-set max-votes-per-election new-max)
     (ok true)
   )
 )
 
-(define-public (set-vote-threshold (new-threshold uint))
+(define-public (set-voting-fee (new-fee uint))
   (begin
-    (asserts! (is-eq tx-sender (var-get contract-owner)) (err ERR-NOT-AUTHORIZED))
-    (asserts! (> new-threshold u0) (err ERR-INVALID-THRESHOLD))
-    (var-set vote-threshold new-threshold)
+    (asserts! (>= new-fee u0) (err ERR-INVALID-UPDATE-PARAM))
+    (asserts! (is-some (var-get zk-verifier-contract)) (err ERR-NOT-AUTHORIZED))
+    (var-set voting-fee new-fee)
     (ok true)
   )
+)
+
+(define-public (create-election
+  (start-time uint)
+  (end-time uint)
+  (threshold uint)
+  (grace-period uint)
+  (location (string-utf8 100))
+  (currency (string-utf8 20))
+  (options (list 10 (string-utf8 50)))
+)
+  (let ((election-id (+ (var-get next-vote-id) u1)))
+    (try! (validate-timestamp start-time))
+    (try! (validate-timestamp end-time))
+    (try! (validate-voting-threshold threshold))
+    (try! (validate-grace-period grace-period))
+    (try! (validate-location location))
+    (try! (validate-currency currency))
+    (asserts! (> end-time start-time) (err ERR-INVALID_TIMESTAMP))
+    (map-set elections election-id
+      {
+        start-time: start-time,
+        end-time: end-time,
+        status: true,
+        threshold: threshold,
+        grace-period: grace-period,
+        location: location,
+        currency: currency,
+        total-votes: u0,
+        creator: tx-sender
+      }
+    )
+    (map-set ballot-options election-id options)
+    (var-set next-vote-id election-id)
+    (print { event: "election-created", id: election-id })
+    (ok election-id)
+  )
+)
+
+(define-public (cast-vote
+  (election-id uint)
+  (voter-id uint)
+  (encrypted-vote (buff 256))
+  (proof (buff 512))
+  (token-id uint)
+  (selected-option (string-utf8 50))
+)
+  (let ((election (unwrap! (map-get? elections election-id) (err ERR-ELECTION-NOT-FOUND)))
+        (verifier (unwrap! (var-get zk-verifier-contract) (err ERR-NOT-AUTHORIZED))))
+    (try! (validate-election-id election-id))
+    (try! (validate-voter-id voter-id))
+    (try! (validate-encrypted-vote encrypted-vote))
+    (try! (validate-proof proof))
+    (try! (validate-option selected-option election-id))
+    (asserts! (not (has-voted election-id voter-id)) (err ERR-VOTE-ALREADY-CAST))
+    (asserts! (and (>= block-height (get start-time election)) (<= block-height (get end-time election))) (err ERR-ELECTION-NOT-ACTIVE))
+    (asserts! (< (get total-votes election) (var-get max-votes-per-election)) (err ERR-MAX-VOTES-EXCEEDED))
+    (try! (stx-transfer? (var-get voting-fee) tx-sender verifier))
+    (map-set votes { election-id: election-id, voter-id: voter-id }
+      {
+        encrypted-vote: encrypted-vote,
+        proof: proof,
+        timestamp: block-height,
+        token-id: token-id
+      }
+    )
+    (map-set voter-status { election-id: election-id, voter-id: voter-id } true)
+    (map-set elections election-id
+      (merge election { total-votes: (+ (get total-votes election) u1) })
+    )
+    (print { event: "vote-cast", election-id: election-id, voter-id: voter-id })
+    (ok true)
+  )
+)
+
+(define-public (close-election (election-id uint))
+  (let ((election (unwrap! (map-get? elections election-id) (err ERR-ELECTION-NOT-FOUND))))
+    (asserts! (is-eq (get creator election) tx-sender) (err ERR-NOT-AUTHORIZED))
+    (asserts! (> block-height (get end-time election)) (err ERR-ELECTION-NOT-ACTIVE))
+    (map-set elections election-id
+      (merge election { status: false })
+    )
+    (print { event: "election-closed", id: election-id })
+    (ok true)
+  )
+)
+
+(define-public (get-total-votes (election-id uint))
+  (ok (get total-votes (unwrap! (map-get? elections election-id) (err ERR-ELECTION-NOT-FOUND))))
+)
+
+(define-public (verify-vote (election-id uint) (voter-id uint))
+  (ok (has-voted election-id voter-id))
 )
